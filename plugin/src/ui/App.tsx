@@ -17,7 +17,12 @@ export default function App() {
     fileName: "Unknown file",
     fileKey: "",
     selectionCount: 0,
+    instanceId: "",
+    serverUrl: "",
   });
+  const [serverInput, setServerInput] = useState("");
+  const [serverError, setServerError] = useState("");
+  const serverInputDirty = useRef(false);
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<number | null>(null);
 
@@ -42,6 +47,18 @@ export default function App() {
 
       if (msg.type === "plugin-status") {
         setStatus(msg.payload);
+        if (!serverInputDirty.current) {
+          setServerInput(msg.payload.serverUrl || WS_BASE_URL);
+        }
+        return;
+      }
+
+      if (msg.type === "server-url-result") {
+        setServerError(msg.error ?? "");
+        if (!msg.error) {
+          serverInputDirty.current = false;
+          setServerInput(msg.url || WS_BASE_URL);
+        }
         return;
       }
 
@@ -86,11 +103,22 @@ export default function App() {
     });
   };
 
-  // Connect/reconnect WebSocket when fileKey changes
+  const serverBaseUrl = status.serverUrl || WS_BASE_URL;
+
+  // Connect/reconnect WebSocket when the file, instance id, or server changes
   useEffect(() => {
-    if (!status.fileKey) return;
+    if (!status.fileKey || !status.instanceId) return;
 
     let disposed = false;
+
+    const scheduleReconnect = (delay: number) => {
+      if (reconnectTimer.current === null) {
+        reconnectTimer.current = window.setTimeout(() => {
+          reconnectTimer.current = null;
+          connect();
+        }, delay);
+      }
+    };
 
     const connect = () => {
       if (disposed) return;
@@ -104,8 +132,16 @@ export default function App() {
         previousSocket.close();
       }
 
-      const wsUrl = `${WS_BASE_URL}?fileKey=${encodeURIComponent(status.fileKey)}&fileName=${encodeURIComponent(status.fileName)}`;
-      const ws = new WebSocket(wsUrl);
+      const wsUrl = `${serverBaseUrl}${serverBaseUrl.includes("?") ? "&" : "?"}fileKey=${encodeURIComponent(status.fileKey)}&fileName=${encodeURIComponent(status.fileName)}&instanceId=${encodeURIComponent(status.instanceId)}`;
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        // Blocked by the manifest's networkAccess or an invalid URL: retry later.
+        setConnected(false);
+        scheduleReconnect(5000);
+        return;
+      }
       socketRef.current = ws;
 
       ws.onopen = () => {
@@ -116,12 +152,7 @@ export default function App() {
       ws.onclose = () => {
         if (disposed || socketRef.current !== ws) return;
         setConnected(false);
-        if (reconnectTimer.current === null) {
-          reconnectTimer.current = window.setTimeout(() => {
-            reconnectTimer.current = null;
-            connect();
-          }, 1500);
-        }
+        scheduleReconnect(1500);
       };
 
       ws.onerror = () => {
@@ -157,7 +188,7 @@ export default function App() {
         socketRef.current = null;
       }
     };
-  }, [status.fileKey, status.fileName]);
+  }, [status.fileKey, status.fileName, status.instanceId, serverBaseUrl]);
 
   return (
     <div className={`container ${collapsed ? "collapsed" : ""}`}>
@@ -194,6 +225,47 @@ export default function App() {
             <span className="info-value">{status.selectionCount} node(s)</span>
           </div>
         </div>
+
+        <div className="info-row instance-row">
+          <span className="info-label">Instance:</span>
+          <span className="info-value" title={status.instanceId}>
+            {status.instanceId || "…"}
+          </span>
+        </div>
+
+        <form
+          className="jump server"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const value = serverInput.trim();
+            parent.postMessage(
+              {
+                pluginMessage: {
+                  type: "set-server-url",
+                  // Submitting the build default clears the saved override.
+                  url: value === WS_BASE_URL ? "" : value,
+                } satisfies UiMessage,
+              },
+              "*"
+            );
+          }}
+        >
+          <label htmlFor="server-url">Bridge server</label>
+          <input
+            id="server-url"
+            placeholder={WS_BASE_URL}
+            value={serverInput}
+            onChange={(event) => {
+              serverInputDirty.current = true;
+              setServerInput(event.target.value);
+              setServerError("");
+            }}
+          />
+          <button type="submit">Save</button>
+          <span role="alert" title={serverError}>
+            {serverError}
+          </span>
+        </form>
 
         <form
           className="jump"

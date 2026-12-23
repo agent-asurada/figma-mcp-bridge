@@ -6,8 +6,8 @@
   "ui": "dist/index.html",
   "permissions": [],
   "networkAccess": {
-    "allowedDomains": ["ws://localhost:1994"],
-    "reasoning": "Connects to local MCP server via WebSocket to stream Figma document data to AI tools"
+    "allowedDomains": ["ws://localhost:1994", "ws://*", "wss://*"],
+    "reasoning": "Connects to the MCP bridge server via WebSocket to stream Figma document data to AI tools. The server usually runs on localhost, but can be a bridge server on another machine on the local network, whose address the user enters in the plugin."
   },
   "documentAccess": "dynamic-page",
   "editorType": ["figma", "dev", "figjam"],

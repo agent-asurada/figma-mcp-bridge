@@ -10,31 +10,35 @@ export class Follower {
   send(
     requestType: ParamlessToolName,
     nodeIds?: string[],
-    fileKey?: string
+    fileKey?: string,
+    instanceId?: string
   ): Promise<BridgeResponse> {
-    return this.request(requestType, nodeIds, undefined, fileKey);
+    return this.request(requestType, nodeIds, undefined, fileKey, instanceId);
   }
 
   sendWithParams<K extends PluginToolName>(
     requestType: K,
     nodeIds: string[] | undefined,
     params: PluginParamsMap[K],
-    fileKey?: string
+    fileKey?: string,
+    instanceId?: string
   ): Promise<BridgeResponse> {
-    return this.request(requestType, nodeIds, params, fileKey);
+    return this.request(requestType, nodeIds, params, fileKey, instanceId);
   }
 
   private async request(
     requestType: PluginToolName,
     nodeIds?: string[],
     params?: Record<string, unknown>,
-    fileKey?: string
+    fileKey?: string,
+    instanceId?: string
   ): Promise<BridgeResponse> {
     const rpcReq: RPCRequest = { tool: requestType };
     // Forward [] too: the leader re-validates, and set_selection requires nodeIds ([] clears).
     if (nodeIds) rpcReq.nodeIds = nodeIds;
     if (params && Object.keys(params).length > 0) rpcReq.params = params;
     if (fileKey) rpcReq.fileKey = fileKey;
+    if (instanceId) rpcReq.instanceId = instanceId;
 
     const response = await fetch(`${this.leaderUrl}/rpc`, {
       method: "POST",

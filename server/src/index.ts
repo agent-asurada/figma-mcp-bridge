@@ -46,7 +46,25 @@ function resolveHost(): string {
 }
 const HOST = resolveHost();
 
+/**
+ * FIGMA_BRIDGE_TRANSPORT=http starts a standalone daemon: always the leader, no
+ * stdio MCP, no leader election, and it does not exit when stdin closes. It
+ * serves MCP over Streamable HTTP (/mcp) and SSE (/sse, /messages) on a
+ * separate port for clients on other machines.
+ */
+const TRANSPORT = (process.env.FIGMA_BRIDGE_TRANSPORT ?? "stdio").trim().toLowerCase();
+if (TRANSPORT !== "stdio" && TRANSPORT !== "http") {
+  console.error(`Invalid FIGMA_BRIDGE_TRANSPORT "${TRANSPORT}" — expected "stdio" or "http"`);
+  process.exit(1);
+}
+
 async function main(): Promise<void> {
+  if (TRANSPORT === "http") {
+    const { runHttpDaemon } = await import("./daemon.js");
+    await runHttpDaemon(PORT, HOST);
+    return;
+  }
+
   const node = new Node(PORT, HOST);
   const election = new Election(PORT, node);
   await election.start();
@@ -96,7 +114,7 @@ async function main(): Promise<void> {
     version: VERSION,
   });
 
-  registerTools(server, node, PORT);
+  registerTools(server, node, PORT, { instanceRouting: true });
 
   console.error(`Starting MCP server (role: ${node.roleName})`);
 

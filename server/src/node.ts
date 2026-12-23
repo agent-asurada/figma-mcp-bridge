@@ -38,24 +38,28 @@ export class Node {
   send(
     requestType: ParamlessToolName,
     nodeIds?: string[],
-    fileKey?: string
+    fileKey?: string,
+    instanceId?: string
   ): Promise<BridgeResponse> {
     if (this._role === Role.Leader && this.leader) {
-      return this.leader.getBridge().send(requestType, nodeIds, fileKey);
+      return this.leader.getBridge().send(requestType, nodeIds, fileKey, instanceId);
     }
-    return this.follower.send(requestType, nodeIds, fileKey);
+    return this.follower.send(requestType, nodeIds, fileKey, instanceId);
   }
 
   sendWithParams<K extends PluginToolName>(
     requestType: K,
     nodeIds: string[] | undefined,
     params: PluginParamsMap[K],
-    fileKey?: string
+    fileKey?: string,
+    instanceId?: string
   ): Promise<BridgeResponse> {
     if (this._role === Role.Leader && this.leader) {
-      return this.leader.getBridge().sendWithParams(requestType, nodeIds, params, fileKey);
+      return this.leader
+        .getBridge()
+        .sendWithParams(requestType, nodeIds, params, fileKey, instanceId);
     }
-    return this.follower.sendWithParams(requestType, nodeIds, params, fileKey);
+    return this.follower.sendWithParams(requestType, nodeIds, params, fileKey, instanceId);
   }
 
   listConnectedFiles(): ConnectedFile[] | undefined {
@@ -64,6 +68,13 @@ export class Node {
     }
     // Followers return undefined — the tool handler falls back to RPC
     return undefined;
+  }
+
+  /** Daemon mode: take ownership of a leader that was already started on the plugin port. */
+  adoptLeader(leader: Leader): void {
+    if (this.leader && this.leader !== leader) this.leader.stop();
+    this.leader = leader;
+    this._role = Role.Leader;
   }
 
   async becomeLeader(): Promise<void> {

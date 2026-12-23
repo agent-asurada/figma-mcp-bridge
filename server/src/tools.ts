@@ -6,8 +6,9 @@ import http, { type IncomingMessage } from "node:http";
 import https from "node:https";
 import path from "node:path";
 import { useAgent } from "request-filtering-agent";
-import type { z } from "zod";
+import { z } from "zod";
 import type { Node } from "./node.js";
+import { encodeRoute, routeNode } from "./instanceRouting.js";
 import type { PluginParamsMap } from "./schema.js";
 import {
   createFrameInput,
@@ -137,10 +138,75 @@ interface SaveScreenshotItemResult {
  * @param node - The node coordinator for leader/follower routing.
  * @param port - The port used for follower-to-leader HTTP calls.
  */
-export function registerTools(server: McpServer, node: Node, port: number): void {
+export interface RegisterToolsOptions {
+  /** When set, only tools whose name is in this set are registered. */
+  allowlist?: ReadonlySet<string>;
+  /** Expose an optional instanceId argument on every tool that accepts fileKey. */
+  instanceRouting?: boolean;
+}
+
+const instanceIdField = z
+  .string()
+  .optional()
+  .describe(
+    "The instanceId of a connected plugin instance, as returned by list_files. Selects one user's plugin when several instances of the same file are connected; required for reads that depend on the instance's selection or current page (get_selection, get_design_context, get_document, get_metadata, get_screenshot without node ids, get_prototype_connections without nodeId) in that case."
+  );
+
+type AnyFn = (...args: unknown[]) => unknown;
+
+/**
+ * Wrap an MCP server so registerTools can filter tools and add the instanceId argument
+ * without touching each registration.
+ */
+function wrapServerForRegistration(server: McpServer, options: RegisterToolsOptions): McpServer {
+  if (!options.allowlist && !options.instanceRouting) return server;
+  const wrapped = Object.create(server) as McpServer;
+  (wrapped as unknown as { tool: AnyFn }).tool = (...args: unknown[]) => {
+    const name = args[0] as string;
+    if (options.allowlist && !options.allowlist.has(name)) {
+      return undefined;
+    }
+    const cbIndex = args.length - 1;
+    const cb = args[cbIndex];
+    const schemaIndex = args.findIndex(
+      (a, i) => i > 0 && i < cbIndex && typeof a === "object" && a !== null && !Array.isArray(a)
+    );
+    if (options.instanceRouting && schemaIndex > 0 && typeof cb === "function") {
+      const shape = args[schemaIndex] as Record<string, unknown>;
+      if ("fileKey" in shape && !("instanceId" in shape)) {
+        args[schemaIndex] = { ...shape, instanceId: instanceIdField };
+        args[cbIndex] = (toolArgs: unknown, extra: unknown) => {
+          if (toolArgs && typeof toolArgs === "object" && "instanceId" in toolArgs) {
+            const { instanceId, ...rest } = toolArgs as Record<string, unknown> & {
+              instanceId?: unknown;
+            };
+            const fileKey = typeof rest.fileKey === "string" ? rest.fileKey : undefined;
+            const routedFileKey = encodeRoute(fileKey, instanceId);
+            return (cb as AnyFn)(
+              routedFileKey === undefined ? rest : { ...rest, fileKey: routedFileKey },
+              extra
+            );
+          }
+          return (cb as AnyFn)(toolArgs, extra);
+        };
+      }
+    }
+    return (server.tool as unknown as AnyFn).apply(server, args);
+  };
+  return wrapped;
+}
+
+export function registerTools(
+  server: McpServer,
+  node: Node,
+  port: number,
+  options: RegisterToolsOptions = {}
+): void {
+  server = wrapServerForRegistration(server, options);
+  node = options.instanceRouting ? routeNode(node) : node;
   server.tool(
     "list_files",
-    "List all currently connected Figma/FigJam files. Returns fileKey and fileName for each. Use the fileKey to target a specific file in other tools.",
+    "List all currently connected Figma/FigJam plugin instances. Returns fileKey, fileName and instanceId for each. Several instances (users) of the same file may be connected. Use the fileKey to target a specific file, and the instanceId to target a specific user's plugin, in other tools.",
     async (): Promise<ToolResult> => {
       try {
         let files = node.listConnectedFiles();

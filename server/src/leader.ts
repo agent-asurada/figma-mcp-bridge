@@ -133,6 +133,7 @@ export class Leader {
         // may have been validated from `params.nodeId` rather than the wire.
         const { request } = validation;
         const fileKey = rpcReq.fileKey;
+        const instanceId = typeof rpcReq.instanceId === "string" ? rpcReq.instanceId : undefined;
 
         // Currently the only tool that is not forwarded to the plugin is save_screenshots
         // If more are added we need to refactor to a better abstraction.
@@ -140,7 +141,7 @@ export class Leader {
           const { items, format, scale, clip } = request.params;
           const sender: ScreenshotSender = {
             sendWithParams: (requestType, nodeIds, sendParams) =>
-              this.bridge.sendWithParams(requestType, nodeIds, sendParams, fileKey),
+              this.bridge.sendWithParams(requestType, nodeIds, sendParams, fileKey, instanceId),
           };
           const result = await executeSaveScreenshots(sender, items, format, scale, clip);
           this.sendJSON(res, 200, { data: result });
@@ -151,7 +152,8 @@ export class Leader {
           request.tool,
           request.nodeIds,
           request.params,
-          fileKey
+          fileKey,
+          instanceId
         );
 
         this.sendJSON(res, 200, resp.error ? { error: resp.error } : { data: resp.data });

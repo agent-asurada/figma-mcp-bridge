@@ -223,3 +223,16 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.instance-row {
+  margin-top: 10px;
+}
+
+.jump.server {
+  margin-top: 10px;
+}
+
+.jump.server input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}

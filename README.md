@@ -341,6 +341,103 @@ An agent can also build a small design system natively: variable collections wit
 
 Not supported yet: per-segment text styling, vector boolean operations, and library (team) components, styles, and variables.
 
+## LAN / multi-user HTTP daemon
+
+Besides the default stdio mode, the server can run as a standalone daemon that serves MCP over the network, so several people or machines can read the Figma files that are open on one machine.
+
+### Start the daemon
+
+Build the server (`cd server && bun install && bun run build`), then:
+
+```bash
+# Local only (MCP on 127.0.0.1:1995, plugin WebSocket on 127.0.0.1:1994)
+FIGMA_BRIDGE_TRANSPORT=http node server/dist/index.js
+
+# Shared on the LAN: plugins and MCP clients on other machines
+FIGMA_BRIDGE_TRANSPORT=http \
+FIGMA_BRIDGE_HOST=0.0.0.0 \
+FIGMA_BRIDGE_MCP_HOST=0.0.0.0 \
+FIGMA_BRIDGE_MCP_TOKENS_FILE=/etc/figma-bridge/tokens.json \
+node server/dist/index.js
+```
+
+The daemon is always the leader, does not take part in leader election, and keeps running when stdin closes. Stop it with SIGINT/SIGTERM. It fails to start if another bridge (for example a stdio one) already owns the plugin port.
+
+| Variable                           | Default     | Meaning                                                                                                                            |
+| ---------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `FIGMA_BRIDGE_TRANSPORT`           | `stdio`     | `http` starts the daemon.                                                                                                          |
+| `FIGMA_BRIDGE_PORT`                | `1994`      | Port for the plugin WebSocket (`/ws`).                                                                                             |
+| `FIGMA_BRIDGE_HOST`                | `127.0.0.1` | Bind address of the plugin port. Use `0.0.0.0` only if plugins run on other machines.                                              |
+| `FIGMA_BRIDGE_MCP_PORT`            | `1995`      | Port for MCP over HTTP/SSE. Must differ from the plugin port.                                                                      |
+| `FIGMA_BRIDGE_MCP_HOST`            | `127.0.0.1` | Bind address of the MCP listener.                                                                                                  |
+| `FIGMA_BRIDGE_MCP_TOKENS`          | none        | Comma-separated bearer tokens (each at least 16 characters).                                                                       |
+| `FIGMA_BRIDGE_MCP_TOKENS_FILE`     | none        | Tokens file: one token per line (`#` comments allowed), or a JSON array of strings or `{"token", "name"?, "instanceId"?}` objects. |
+| `FIGMA_BRIDGE_MCP_ALLOWED_HOSTS`   | none        | Comma-separated host names accepted in the `Host` header (without port).                                                           |
+| `FIGMA_BRIDGE_MCP_ALLOWED_ORIGINS` | none        | Comma-separated browser origins allowed to call the MCP endpoint. Requests with any other `Origin` are rejected.                   |
+
+Generate a token with `openssl rand -hex 24`. If the MCP listener is not bound to a loopback address, the daemon refuses to start without at least one token.
+
+A token can be bound to one plugin instance by giving it an `instanceId` in the tokens file. Calls made with that token always read that plugin instance, and a request that names a different `instanceId` is rejected.
+
+Endpoints:
+
+- `POST/GET/DELETE /mcp`: MCP Streamable HTTP.
+- `GET /sse` and `POST /messages?sessionId=...`: legacy MCP HTTP+SSE.
+- `GET /healthz`: unauthenticated health check.
+
+Every MCP request needs `Authorization: Bearer <token>` when tokens are configured. Sessions are tied to the token that created them.
+
+Only read-only design-to-code tools are available over HTTP/SSE: `list_files`, `get_metadata`, `get_document`, `get_node`, `get_design_context`, `get_layout_tree`, `get_screenshot` (base64), `get_selection`, `get_styles`, `get_variable_defs`, `get_prototype_connections`, `trace_prototype_flow`, `get_motion_styles`, `get_node_motion`. Write tools, `save_screenshots`, `set_selection`, `scroll_and_zoom_into_view` and `run_script` are not registered there. stdio mode still offers every tool.
+
+### Several users on the same file
+
+Each plugin instance gets an `instanceId`, stored per file in `figma.clientStorage` and shown in the plugin window. Connections are kept per `instanceId`, so several people who open the same file and run the plugin all stay connected; only a reconnect of the same instance replaces its own earlier connection. Different files keep working at the same time as before.
+
+- `list_files` returns `fileKey`, `fileName` and `instanceId` for every connected plugin instance.
+- Every tool that accepts `fileKey` also accepts an optional `instanceId`.
+- When several instances of one file are connected and a read depends on the instance's selection or current page (`get_selection`, `get_design_context`, `get_document`, `get_metadata`, `get_screenshot` without node ids, `get_prototype_connections` without `nodeId`), the call needs `instanceId`. Otherwise it fails with the list of online instances. Other reads are served by the most recently connected instance of that file.
+
+### Configure MCP clients
+
+```json
+{
+  "mcpServers": {
+    "figma-bridge-lan": {
+      "type": "http",
+      "url": "http://192.168.1.10:1995/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+Claude Code: `claude mcp add --transport http figma-bridge-lan http://192.168.1.10:1995/mcp --header "Authorization: Bearer <token>"`.
+
+Clients that only support the legacy SSE transport can use `http://192.168.1.10:1995/sse` with the same header.
+
+### Point a remote plugin at the server
+
+1. Build this fork's plugin (`cd plugin && bun install && bun run build`) and import `plugin/manifest.json` in the Figma desktop app (Plugins → Development → Import plugin from manifest).
+2. Start the daemon with `FIGMA_BRIDGE_HOST=0.0.0.0`.
+3. In the plugin window, enter the server in **Bridge server**, for example `ws://192.168.1.10:1994` or `192.168.1.10:1994`, and click **Save**. The plugin reconnects and remembers the address. Entering the default `ws://localhost:1994/ws` clears the saved address.
+4. Allow inbound TCP 1994 (plugins) and 1995 (MCP clients) in the firewall of the server machine, on trusted networks only.
+
+### SSH forwarding instead of exposing ports
+
+If you do not want to open the ports on the LAN, forward them over SSH. On the client machine:
+
+```bash
+ssh -N -L 1995:127.0.0.1:1995 -L 1994:127.0.0.1:1994 user@bridge-host
+```
+
+Then point the MCP client at `http://127.0.0.1:1995/mcp` and, if the plugin runs on the client machine, leave the plugin on its default `ws://localhost:1994/ws`. The daemon can keep both listeners on loopback in this setup.
+
+### Security notes
+
+- Traffic is plain HTTP/WS. Anyone who can see the network can read the bearer token and the design data. Use it only on a trusted LAN, or tunnel it (SSH, a VPN such as Tailscale/WireGuard, or a TLS reverse proxy with `wss://`).
+- The plugin WebSocket on port 1994 has no authentication. With `FIGMA_BRIDGE_HOST=0.0.0.0`, anyone who can reach it can connect as a plugin, claim any `fileKey`/`instanceId` (including replacing another instance's connection) and answer tool calls with fake data. `/rpc` stays restricted to loopback clients and rejects requests that carry an `Origin` header, even when the plugin port is exposed.
+- When the MCP listener is on loopback, only loopback `Host` headers are accepted. When it is on a LAN address and `FIGMA_BRIDGE_MCP_ALLOWED_HOSTS` is not set, any `Host` is accepted; set it to the server's LAN IP or host name for stricter DNS-rebinding protection.
+
 ## Local development
 
 This repo uses [Bun](https://bun.sh) as its package manager and script runner throughout. Install it first if you don't have it.

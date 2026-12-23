@@ -17,6 +17,7 @@ export interface RPCRequest {
   nodeIds?: string[];
   params?: Record<string, unknown>;
   fileKey?: string;
+  instanceId?: string;
 }
 
 export interface RPCResponse {
@@ -27,6 +28,8 @@ export interface RPCResponse {
 export interface ConnectedFile {
   fileKey: string;
   fileName: string;
+  /** Plugin instance that holds the connection; several instances may share a fileKey. */
+  instanceId?: string;
 }
 
 export enum Role {
