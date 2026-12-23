@@ -68,6 +68,20 @@ Conventions to keep:
 - Return enough data for the agent to confirm the change (for example, previous and applied values) instead of a bare `ok`.
 - Tools that read local files must resolve paths inside the MCP server working directory and reject anything that escapes it (see `create_svg` and `import_html_layers`).
 - The leader listens on `127.0.0.1` and its endpoints have no authentication. Don't widen what it exposes.
+- The HTTP daemon is the exception, and only for the MCP listener: see [HTTP daemon and instance routing](#http-daemon-and-instance-routing). The plugin port and `/rpc` keep the rule above.
+
+## HTTP daemon and instance routing
+
+Besides the default stdio mode, `FIGMA_BRIDGE_TRANSPORT=http` starts a standalone daemon (`server/src/daemon.ts`) that serves MCP over Streamable HTTP (`/mcp`) and legacy SSE (`/sse`, `/messages`). The README section [LAN / multi-user HTTP daemon](README.md#lan--multi-user-http-daemon) covers setup. When changing this code, keep these properties:
+
+- **stdio stays the default and stays unchanged.** Local stdio use, leader election and the exit on stdin close still apply there. The daemon is always the leader, joins no election, and must keep running when stdin closes.
+- **The MCP listener is separate from the plugin port.** It defaults to `127.0.0.1:1995` (`FIGMA_BRIDGE_MCP_HOST`, `FIGMA_BRIDGE_MCP_PORT`). Bound to a non-loopback address, it must refuse to start without at least one bearer token. Every MCP request needs `Authorization: Bearer <token>` when tokens are configured, and a session may only be used with the token that created it.
+- **Origin and Host checks stay.** A request with an `Origin` that is not in `FIGMA_BRIDGE_MCP_ALLOWED_ORIGINS` is rejected. On loopback, only loopback `Host` headers are accepted. On a LAN address the Host check applies only when `FIGMA_BRIDGE_MCP_ALLOWED_HOSTS` is set.
+- **HTTP/SSE exposes only the read-only design-to-code allowlist** in `READ_ONLY_TOOL_ALLOWLIST` (`server/src/mcpHttp.ts`): `list_files`, `get_metadata`, `get_document`, `get_node`, `get_design_context`, `get_layout_tree`, `get_screenshot`, `get_selection`, `get_styles`, `get_variable_defs`, `get_prototype_connections`, `trace_prototype_flow`, `get_motion_styles`, `get_node_motion`. Do not add write tools, `save_screenshots`, `set_selection`, `scroll_and_zoom_into_view` or `run_script` to it without discussing it first.
+- **Plugin connections are keyed by `instanceId`, not `fileKey`.** Several plugin instances of the same file must stay connected at the same time. Only a reconnect of the same `instanceId` replaces that instance's own earlier socket, and close, error and ping cleanup must not delete a newer socket. Plugins that send no `instanceId` are keyed as `legacy:<fileKey>` and keep the old one-connection-per-file behaviour. The plugin stores its `instanceId` per file in `figma.clientStorage`.
+- **Different files stay reachable at the same time** through `fileKey`. `list_files` returns `fileKey`, `fileName` and `instanceId` for every connected instance.
+- **Instance-dependent reads.** When several instances of one file are connected, reads that depend on the instance's selection or current page (`get_selection`, `get_design_context`, `get_document`, `get_metadata`, `get_screenshot` without node ids, `get_prototype_connections` without `nodeId`) need `instanceId`, or fail with the list of online instances. A token bound to an `instanceId` in the tokens file always reads that instance.
+- **The plugin WebSocket on port 1994 has no authentication.** It may be bound to `0.0.0.0` so plugins on other machines can connect, but don't add unauthenticated endpoints there. `/rpc` must stay restricted to loopback clients and keep rejecting requests that carry an `Origin` header.
 
 ## Code standards
 
